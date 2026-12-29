@@ -12,6 +12,7 @@
 #include <sbi_utils/fdt/fdt_helper.h>
 #include <sbi_utils/fdt/fdt_fixup.h>
 #include <sbi/riscv_io.h>
+#include <sbi/sbi_console.h>
 
 extern unsigned long clint_offset_quirk;
 static const struct fdt_match nuclei_customsoc_match[] = {
@@ -22,6 +23,7 @@ static const struct fdt_match nuclei_customsoc_match[] = {
 
 #define	NUCLEI_SYS_CACHE_BASE			0xf9c490000ULL
 #define	NUCLEI_AOND_MISC_BASE			0xf9c100000ULL
+#define	NUCLEI_SYSCACHE_LM_WAY_EN_MAX	0xffffu
 
 static int nuclei_customsoc_final_init(bool cold_boot,
 				   const struct fdt_match *match)
@@ -31,10 +33,15 @@ static int nuclei_customsoc_final_init(bool cold_boot,
 
 		/* Check if syscache is available */
 		lm_way_en = readl((void*)(NUCLEI_SYS_CACHE_BASE + 0xd8));
-		if (lm_way_en < 65535) {
-			/* config NC area 0x7E000000, 0x200000 */
-			writel(0xffe00000, (void*)(NUCLEI_SYS_CACHE_BASE + 0x608));
-			writel(0x7E000005, (void*)(NUCLEI_SYS_CACHE_BASE + 0x408));
+		if (lm_way_en == NUCLEI_SYSCACHE_LM_WAY_EN_MAX) {
+			sbi_printf("NUCLEI SYS Cache not enabled, Force Enable\n");
+			writel(0x0, (void *)(NUCLEI_SYS_CACHE_BASE + 0xd8));
+			lm_way_en = 0;
+		}
+		if (lm_way_en < NUCLEI_SYSCACHE_LM_WAY_EN_MAX) {
+			/* config NC area 0x7C000000, 0x4000000 */
+			writel(0xfc000000, (void*)(NUCLEI_SYS_CACHE_BASE + 0x608));
+			writel(0x7c000005, (void*)(NUCLEI_SYS_CACHE_BASE + 0x408));
 			/* enable syscache as last cache */
 			val = readl((void*)(NUCLEI_SYS_CACHE_BASE + 0x10));
 			val |= 0x1;
