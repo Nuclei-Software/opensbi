@@ -29,10 +29,12 @@
 #define UART_RXFIFO_DATA	0x000000ff
 #define UART_TXCTRL_TXEN	0x1
 #define UART_RXCTRL_RXEN	0x1
-#define UART_SETUP_8BNP		0x30
 
-#define CFG_STOP_BIT_MASK	(0x3 << 1)
-#define CFG_STOP_BIT_1BIT	(0x1 << 1)
+/* UART_SETUP: CFG_STOP_BIT[31:30]: 00=0.5, 01=1, 10=1.5, 11=2 */
+#define UART_SETUP_BIT_LENGTH_MASK	(0x7 << 4)
+#define UART_SETUP_STOP_SHIFT		30
+#define UART_SETUP_STOP_MASK		(0x3 << UART_SETUP_STOP_SHIFT)
+#define UART_SETUP_8N1			((0x3 << 4) | (0x1 << UART_SETUP_STOP_SHIFT))
 
 
 /* clang-format on */
@@ -83,15 +85,10 @@ static void nuclei_uart_putc(char ch)
 
 static int nuclei_uart_getc(void)
 {
-	u32 ret;
+	if (get_reg(UART_REG_IP) & UART_RXFIFO_EMPTY)
+		return -1;
 
-	do {
-		ret = get_reg(UART_REG_IP);
-	} while (ret & UART_RXFIFO_EMPTY);
-
-	ret = get_reg(UART_REG_RXFIFO);
-
-	return ret & UART_RXFIFO_DATA;
+	return get_reg(UART_REG_RXFIFO) & UART_RXFIFO_DATA;
 }
 
 static struct sbi_console_device nuclei_console = {
@@ -102,30 +99,39 @@ static struct sbi_console_device nuclei_console = {
 
 int nuclei_uart_init(unsigned long base, u32 in_freq, u32 baudrate)
 {
-	unsigned int txctl_val = 0;
+	u32 setup, v;
 
 	uart_base     = (volatile char *)base;
 	uart_in_freq  = in_freq;
 	uart_baudrate = baudrate;
 
-	/* Configure baudrate */
-	if (in_freq && baudrate)
-		set_reg(UART_REG_DIV, uart_min_clk_divisor(in_freq, baudrate));
+	/* Configure baudrate (integer divider BAUD_DIV[18:0], must not be 0/1) */
+	if (in_freq && baudrate) {
+		u32 div = uart_min_clk_divisor(in_freq, baudrate);
+
+		if (div < 2)
+			div = 2;
+		set_reg(UART_REG_DIV, div & 0x7ffff);
+	}
 
 	/* Disable interrupts */
 	set_reg(UART_REG_IE, 0);
 
-	/* Enable TX , config 1bit stop bit*/
-	txctl_val = get_reg(UART_REG_TXCTRL);
-	txctl_val &= ~CFG_STOP_BIT_MASK;
-	txctl_val |= CFG_STOP_BIT_1BIT | UART_TXCTRL_TXEN;
-	set_reg(UART_REG_TXCTRL, txctl_val);
+	/* Enable TX, keep the other fields (e.g. TXCNT watermark) */
+	v = get_reg(UART_REG_TXCTRL);
+	v |= UART_TXCTRL_TXEN;
+	set_reg(UART_REG_TXCTRL, v);
 
-	/* Enable Rx */
-	set_reg(UART_REG_RXCTRL, UART_RXCTRL_RXEN);
+	/* Enable Rx, keep the other fields (e.g. RXCNT watermark) */
+	v = get_reg(UART_REG_RXCTRL);
+	v |= UART_RXCTRL_RXEN;
+	set_reg(UART_REG_RXCTRL, v);
 
-	/* Disable parity bit generation, disable clean fifo, bit_length 8bit */
-	set_reg(UART_REG_SETUP, UART_SETUP_8BNP);
+	/* Disable parity bit generation, bit_length 8bit, 1 stop bit */
+	setup = get_reg(UART_REG_SETUP);
+	setup &= ~(UART_SETUP_BIT_LENGTH_MASK | UART_SETUP_STOP_MASK);
+	setup |= UART_SETUP_8N1;
+	set_reg(UART_REG_SETUP, setup);
 
 	sbi_console_set_device(&nuclei_console);
 
